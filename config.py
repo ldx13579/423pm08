@@ -22,8 +22,9 @@ class Config:
     CONTRACT_FOLDER = os.path.join(basedir, 'contracts')
     RECEIPT_FOLDER = os.path.join(basedir, 'receipts')
     
-    LATE_FEE_PERCENTAGE = 0.05
-    LATE_FEE_GRACE_DAYS = 3
+    DAILY_LATE_FEE_RATE = float(os.environ.get('DAILY_LATE_FEE_RATE', 0.005))
+    LATE_FEE_PERCENTAGE = DAILY_LATE_FEE_RATE
+    LATE_FEE_GRACE_DAYS = int(os.environ.get('LATE_FEE_GRACE_DAYS', 3))
     
     MAIL_SERVER = os.environ.get('MAIL_SERVER') or 'smtp.example.com'
     MAIL_PORT = int(os.environ.get('MAIL_PORT') or 587)

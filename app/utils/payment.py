@@ -1,13 +1,39 @@
 from datetime import datetime, timedelta
 from dateutil.relativedelta import relativedelta
+from flask import current_app
 from app import db
 from app.models import Payment, Contract, Receipt, PaymentStatus
 from app.utils.notification import NotificationService
 
+DAILY_LATE_FEE_RATE = 0.005
+LATE_FEE_GRACE_DAYS = 3
+
 class PaymentService:
     
     @staticmethod
-    def create_monthly_payments(contract: Contract):
+    def _get_daily_late_fee_rate():
+        return current_app.config.get('DAILY_LATE_FEE_RATE', DAILY_LATE_FEE_RATE)
+    
+    @staticmethod
+    def _get_late_fee_grace_days():
+        return current_app.config.get('LATE_FEE_GRACE_DAYS', LATE_FEE_GRACE_DAYS)
+    
+    @staticmethod
+    def _calculate_lease_months(start_date, end_date):
+        if start_date >= end_date:
+            return 0
+        
+        months = (end_date.year - start_date.year) * 12 + (end_date.month - start_date.month)
+        
+        if end_date.day > start_date.day:
+            months += 1
+        
+        return max(1, months)
+    
+    @staticmethod
+    def _generate_payments_list(contract: Contract):
+        from dateutil.relativedelta import relativedelta
+        
         start_date = contract.start_date
         end_date = contract.end_date
         
@@ -26,17 +52,12 @@ class PaymentService:
                 is_deposit=True
             )
             deposit_payment.generate_payment_number()
-            db.session.add(deposit_payment)
             payments.append(deposit_payment)
         
-        current_date = start_date
-        payment_count = 1
+        lease_months = PaymentService._calculate_lease_months(start_date, end_date)
         
-        while current_date < end_date:
-            next_date = current_date + relativedelta(months=1)
-            if next_date > end_date:
-                next_date = end_date
-            
+        current_date = start_date
+        for month_index in range(lease_months):
             payment_period = f"{current_date.strftime('%Y年%m月')}"
             
             monthly_payment = Payment(
@@ -51,12 +72,24 @@ class PaymentService:
                 is_deposit=False
             )
             monthly_payment.generate_payment_number()
-            db.session.add(monthly_payment)
             payments.append(monthly_payment)
             
-            current_date = next_date
-            payment_count += 1
+            current_date = current_date + relativedelta(months=1)
         
+        return payments
+    
+    @staticmethod
+    def _create_monthly_payments_without_commit(contract: Contract):
+        payments = PaymentService._generate_payments_list(contract)
+        
+        for payment in payments:
+            db.session.add(payment)
+        
+        return payments
+    
+    @staticmethod
+    def create_monthly_payments(contract: Contract):
+        payments = PaymentService._create_monthly_payments_without_commit(contract)
         db.session.commit()
         return payments
     
@@ -66,8 +99,8 @@ class PaymentService:
             raise ValueError("该账单不是待支付状态")
         
         if payment.is_overdue():
-            grace_days = 3
-            daily_rate = 0.005
+            daily_rate = PaymentService._get_daily_late_fee_rate()
+            grace_days = PaymentService._get_late_fee_grace_days()
             payment.calculate_late_fee(daily_rate, grace_days)
         
         payment.mark_as_paid(payment_method, transaction_id)
@@ -92,7 +125,7 @@ class PaymentService:
         receipt.generate_receipt_number()
         
         receipt_content = PaymentService._generate_receipt_content(payment, receipt)
-        receipt.receipt_file = PaymentService._save_receipt_file(receipt, receipt_content)
+        receipt.receipt_file = None
         
         db.session.add(receipt)
         return receipt
@@ -101,6 +134,9 @@ class PaymentService:
     def _generate_receipt_content(payment: Payment, receipt: Receipt):
         contract = payment.contract
         property_obj = contract.property if contract else None
+        
+        daily_rate_percent = PaymentService._get_daily_late_fee_rate() * 100
+        grace_days = PaymentService._get_late_fee_grace_days()
         
         content = f"""
 ========================================
@@ -129,6 +165,12 @@ class PaymentService:
 合计: ¥{payment.total_amount:,}
 
 ----------------------------------------
+【滞纳金规则说明】
+- 宽限期: 逾期后 {grace_days} 天内不计滞纳金
+- 日利率: 逾期每日按应付金额的 {daily_rate_percent}% 计算
+- 计算公式: 滞纳金 = 应付金额 × {daily_rate_percent}% × 逾期天数
+
+----------------------------------------
 【双方信息】
 租客: {payment.tenant.real_name if payment.tenant else '未知'}
 联系电话: {payment.tenant.phone if payment.tenant else '未知'}
@@ -140,24 +182,11 @@ class PaymentService:
         return content
     
     @staticmethod
-    def _save_receipt_file(receipt: Receipt, content: str):
-        import os
-        from flask import current_app
-        
-        receipt_folder = current_app.config.get('RECEIPT_FOLDER', 'receipts')
-        date_folder = datetime.utcnow().strftime('%Y/%m/%d')
-        full_folder = os.path.join(receipt_folder, date_folder)
-        
-        os.makedirs(full_folder, exist_ok=True)
-        
-        filename = f"{receipt.receipt_number}.txt"
-        file_path = os.path.join(full_folder, filename)
-        
-        with open(file_path, 'w', encoding='utf-8') as f:
-            f.write(content)
-        
-        relative_path = os.path.join(date_folder, filename).replace('\\', '/')
-        return f'/receipts/{relative_path}'
+    def get_receipt_content(receipt: Receipt):
+        payment = receipt.payment
+        if not payment:
+            return None
+        return PaymentService._generate_receipt_content(payment, receipt)
     
     @staticmethod
     def check_overdue_payments():
@@ -168,15 +197,16 @@ class PaymentService:
             Payment.due_date < datetime.utcnow()
         ).all()
         
+        daily_rate = PaymentService._get_daily_late_fee_rate()
+        grace_days = PaymentService._get_late_fee_grace_days()
+        
         for payment in overdue_payments:
             payment.status = PaymentStatus.OVERDUE
             
             if not payment.late_notice_sent:
-                grace_days = 3
                 days_overdue = (datetime.utcnow() - payment.due_date).days
                 
                 if days_overdue > grace_days:
-                    daily_rate = 0.005
                     payment.calculate_late_fee(daily_rate, grace_days)
                     NotificationService.notify_payment_overdue(payment)
         

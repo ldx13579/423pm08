@@ -250,15 +250,67 @@ def get_receipt(receipt_id):
         }), 404
     
     if receipt.tenant_id != user_id and not user.is_admin():
-        return jsonify({
-            'status': 'error',
-            'message': '无权限查看此收据'
-        }), 403
+        if receipt.payment and receipt.payment.contract:
+            contract = receipt.payment.contract
+            if contract.landlord_id != user_id:
+                return jsonify({
+                    'status': 'error',
+                    'message': '无权限查看此收据'
+                }), 403
+        else:
+            return jsonify({
+                'status': 'error',
+                'message': '无权限查看此收据'
+            }), 403
     
     return jsonify({
         'status': 'success',
         'data': {
             'receipt': receipt.to_dict()
+        }
+    })
+
+@payment.route('/receipt/<int:receipt_id>/content', methods=['GET'])
+@jwt_required()
+def get_receipt_content(receipt_id):
+    user_id = get_jwt_identity()
+    user = User.query.get(user_id)
+    
+    receipt = Receipt.query.get(receipt_id)
+    
+    if not receipt:
+        return jsonify({
+            'status': 'error',
+            'message': '收据不存在'
+        }), 404
+    
+    if receipt.tenant_id != user_id and not user.is_admin():
+        if receipt.payment and receipt.payment.contract:
+            contract = receipt.payment.contract
+            if contract.landlord_id != user_id:
+                return jsonify({
+                    'status': 'error',
+                    'message': '无权限查看此收据'
+                }), 403
+        else:
+            return jsonify({
+                'status': 'error',
+                'message': '无权限查看此收据'
+            }), 403
+    
+    content = PaymentService.get_receipt_content(receipt)
+    
+    if not content:
+        return jsonify({
+            'status': 'error',
+            'message': '无法获取收据内容'
+        }), 500
+    
+    return jsonify({
+        'status': 'success',
+        'data': {
+            'receipt_id': receipt_id,
+            'content': content
         }
     })
 

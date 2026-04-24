@@ -1,4 +1,5 @@
 from datetime import datetime
+from dateutil.relativedelta import relativedelta
 from app import db
 from app.models import Contract, RentalApplication, Property, ContractStatus
 from app.utils.notification import NotificationService
@@ -19,16 +20,16 @@ class ContractService:
         if not landlord:
             raise ValueError("房东信息不存在")
         
+        start_date = application.expected_move_in_date
+        end_date = start_date + relativedelta(months=application.lease_months)
+        
         contract = Contract(
             property_id=property_obj.id,
             tenant_id=application.tenant_id,
             landlord_id=landlord.id,
             application_id=application.id,
-            start_date=application.expected_move_in_date,
-            end_date=application.expected_move_in_date.replace(
-                month=(application.expected_move_in_date.month + application.lease_months - 1) % 12 + 1,
-                year=application.expected_move_in_date.year + (application.expected_move_in_date.month + application.lease_months - 1) // 12
-            ),
+            start_date=start_date,
+            end_date=end_date,
             monthly_rent=application.monthly_rent,
             deposit_amount=application.deposit_amount,
             payment_method='monthly',
@@ -182,18 +183,18 @@ class ContractService:
         else:
             raise ValueError("无权签署此合同")
         
-        db.session.commit()
-        
         if contract.is_fully_signed():
-            NotificationService.notify_contract_signed(contract)
             contract.activate()
-            
-            PaymentService.create_monthly_payments(contract)
             
             if contract.property:
                 contract.property.mark_as_rented()
             
-            db.session.commit()
+            PaymentService._create_monthly_payments_without_commit(contract)
+        
+        db.session.commit()
+        
+        if contract.is_fully_signed():
+            NotificationService.notify_contract_signed(contract)
         
         return contract
     
