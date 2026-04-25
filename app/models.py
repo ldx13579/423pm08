@@ -52,6 +52,16 @@ class PaymentStatus(str, Enum):
     OVERDUE = 'overdue'
     CANCELLED = 'cancelled'
 
+class LandlordVerificationStatus(str, Enum):
+    PENDING = 'pending'
+    VERIFIED = 'verified'
+    REJECTED = 'rejected'
+
+class ContractReminderType(str, Enum):
+    EXPIRY_15_DAYS = 'expiry_15_days'
+    EXPIRY_7_DAYS = 'expiry_7_days'
+    EXPIRY_1_DAY = 'expiry_1_day'
+
 class NotificationType(str, Enum):
     BOOKING_REQUEST = 'booking_request'
     BOOKING_CONFIRMED = 'booking_confirmed'
@@ -61,9 +71,13 @@ class NotificationType(str, Enum):
     APPLICATION_REJECTED = 'application_rejected'
     CONTRACT_SIGNATURE_REQUEST = 'contract_signature_request'
     CONTRACT_SIGNED = 'contract_signed'
+    CONTRACT_EXPIRY_REMINDER = 'contract_expiry_reminder'
     PAYMENT_DUE = 'payment_due'
     PAYMENT_OVERDUE = 'payment_overdue'
     PAYMENT_CONFIRMED = 'payment_confirmed'
+    LANDLORD_VERIFICATION_APPROVED = 'landlord_verification_approved'
+    LANDLORD_VERIFICATION_REJECTED = 'landlord_verification_rejected'
+    NEW_REVIEW_RECEIVED = 'new_review_received'
     SYSTEM_ALERT = 'system_alert'
 
 class User(db.Model, UserMixin):
@@ -725,3 +739,344 @@ class Favorite(db.Model):
     __table_args__ = (
         db.UniqueConstraint('user_id', 'property_id', name='unique_user_property_favorite'),
     )
+
+class LandlordVerification(db.Model):
+    __tablename__ = 'landlord_verifications'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    landlord_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    
+    id_card_front_url = db.Column(db.String(500), nullable=False)
+    id_card_back_url = db.Column(db.String(500), nullable=False)
+    id_number = db.Column(db.String(50), nullable=False)
+    real_name = db.Column(db.String(50), nullable=False)
+    
+    property_proof_urls = db.Column(db.Text, nullable=True)
+    property_proof_type = db.Column(db.String(50), nullable=True)
+    
+    additional_notes = db.Column(db.Text, nullable=True)
+    
+    status = db.Column(db.Enum(LandlordVerificationStatus), nullable=False, default=LandlordVerificationStatus.PENDING)
+    reviewer_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    review_notes = db.Column(db.Text, nullable=True)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    landlord = db.relationship('User', foreign_keys=[landlord_id], backref='verifications')
+    
+    def get_property_proof_urls(self):
+        if not self.property_proof_urls:
+            return []
+        try:
+            import json
+            return json.loads(self.property_proof_urls)
+        except (json.JSONDecodeError, TypeError):
+            return [url.strip() for url in self.property_proof_urls.split(',') if url.strip()]
+    
+    def set_property_proof_urls(self, urls):
+        import json
+        if isinstance(urls, list):
+            self.property_proof_urls = json.dumps(urls)
+        else:
+            self.property_proof_urls = str(urls)
+    
+    def approve(self, reviewer_id, review_notes=None):
+        self.status = LandlordVerificationStatus.VERIFIED
+        self.reviewer_id = reviewer_id
+        self.review_notes = review_notes
+        self.reviewed_at = datetime.utcnow()
+        
+        if self.landlord:
+            self.landlord.id_verification_status = VerificationStatus.VERIFIED
+            self.landlord.id_number = self.id_number
+            self.landlord.real_name = self.real_name
+    
+    def reject(self, reviewer_id, review_notes=None):
+        self.status = LandlordVerificationStatus.REJECTED
+        self.reviewer_id = reviewer_id
+        self.review_notes = review_notes
+        self.reviewed_at = datetime.utcnow()
+    
+    def is_pending(self):
+        return self.status == LandlordVerificationStatus.PENDING
+    
+    def is_verified(self):
+        return self.status == LandlordVerificationStatus.VERIFIED
+    
+    def to_dict(self, include_details=False):
+        data = {
+            'id': self.id,
+            'landlord_id': self.landlord_id,
+            'id_number': self.id_number[:6] + '****' + self.id_number[-4:] if self.id_number else None,
+            'real_name': self.real_name,
+            'property_proof_type': self.property_proof_type,
+            'status': self.status.value,
+            'review_notes': self.review_notes,
+            'reviewed_at': self.reviewed_at.isoformat() if self.reviewed_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+        
+        if include_details:
+            data['id_card_front_url'] = self.id_card_front_url
+            data['id_card_back_url'] = self.id_card_back_url
+            data['property_proof_urls'] = self.get_property_proof_urls()
+            data['additional_notes'] = self.additional_notes
+        
+        return data
+
+class ComparisonList(db.Model):
+    __tablename__ = 'comparison_lists'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    name = db.Column(db.String(100), nullable=False, default='对比列表')
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    items = db.relationship('ComparisonItem', backref='comparison_list', lazy='dynamic', cascade='all, delete-orphan')
+    
+    __table_args__ = (
+        db.UniqueConstraint('user_id', 'name', name='unique_user_comparison_list'),
+    )
+    
+    def add_property(self, property_id):
+        existing = ComparisonItem.query.filter_by(
+            comparison_list_id=self.id,
+            property_id=property_id
+        ).first()
+        
+        if existing:
+            return False
+        
+        item = ComparisonItem(
+            comparison_list_id=self.id,
+            property_id=property_id
+        )
+        db.session.add(item)
+        return True
+    
+    def remove_property(self, property_id):
+        item = ComparisonItem.query.filter_by(
+            comparison_list_id=self.id,
+            property_id=property_id
+        ).first()
+        
+        if item:
+            db.session.delete(item)
+            return True
+        return False
+    
+    def get_properties(self):
+        items = self.items.order_by(ComparisonItem.created_at.asc()).all()
+        return [item.property for item in items if item.property]
+    
+    def to_dict(self, include_properties=False):
+        data = {
+            'id': self.id,
+            'user_id': self.user_id,
+            'name': self.name,
+            'item_count': self.items.count(),
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+        
+        if include_properties:
+            properties = self.get_properties()
+            data['properties'] = [p.to_dict(include_details=True) for p in properties]
+        
+        return data
+
+class ComparisonItem(db.Model):
+    __tablename__ = 'comparison_items'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    comparison_list_id = db.Column(db.Integer, db.ForeignKey('comparison_lists.id'), nullable=False)
+    property_id = db.Column(db.Integer, db.ForeignKey('properties.id'), nullable=False)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    property = db.relationship('Property', backref='comparison_items')
+    
+    __table_args__ = (
+        db.UniqueConstraint('comparison_list_id', 'property_id', name='unique_comparison_item'),
+    )
+
+class ContractReminder(db.Model):
+    __tablename__ = 'contract_reminders'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    contract_id = db.Column(db.Integer, db.ForeignKey('contracts.id'), nullable=False)
+    
+    reminder_type = db.Column(db.Enum(ContractReminderType), nullable=False)
+    reminder_days_before = db.Column(db.Integer, nullable=False)
+    
+    is_sent = db.Column(db.Boolean, default=False)
+    sent_at = db.Column(db.DateTime, nullable=True)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    contract = db.relationship('Contract', backref='reminders')
+    
+    __table_args__ = (
+        db.UniqueConstraint('contract_id', 'reminder_type', name='unique_contract_reminder'),
+    )
+    
+    def mark_as_sent(self):
+        self.is_sent = True
+        self.sent_at = datetime.utcnow()
+
+class TenantReview(db.Model):
+    __tablename__ = 'tenant_reviews'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    tenant_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    landlord_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    contract_id = db.Column(db.Integer, db.ForeignKey('contracts.id'), nullable=False)
+    property_id = db.Column(db.Integer, db.ForeignKey('properties.id'), nullable=False)
+    
+    payment_score = db.Column(db.Integer, nullable=False, default=5)
+    cleanliness_score = db.Column(db.Integer, nullable=False, default=5)
+    communication_score = db.Column(db.Integer, nullable=False, default=5)
+    overall_score = db.Column(db.Float, nullable=False, default=5.0)
+    
+    comment = db.Column(db.Text, nullable=True)
+    
+    is_anonymous = db.Column(db.Boolean, default=False)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    tenant = db.relationship('User', foreign_keys=[tenant_id], backref='received_reviews')
+    landlord = db.relationship('User', foreign_keys=[landlord_id], backref='given_reviews')
+    contract = db.relationship('Contract', backref='tenant_review', uselist=False)
+    property = db.relationship('Property', backref='tenant_reviews')
+    
+    __table_args__ = (
+        db.UniqueConstraint('contract_id', 'landlord_id', name='unique_tenant_review'),
+    )
+    
+    def calculate_overall_score(self):
+        scores = [self.payment_score, self.cleanliness_score, self.communication_score]
+        valid_scores = [s for s in scores if s is not None and 1 <= s <= 5]
+        if valid_scores:
+            self.overall_score = sum(valid_scores) / len(valid_scores)
+        else:
+            self.overall_score = 5.0
+    
+    def get_score_description(self):
+        score_labels = {
+            1: '很差',
+            2: '较差',
+            3: '一般',
+            4: '较好',
+            5: '很好'
+        }
+        
+        return {
+            'payment': score_labels.get(self.payment_score, '未知'),
+            'cleanliness': score_labels.get(self.cleanliness_score, '未知'),
+            'communication': score_labels.get(self.communication_score, '未知'),
+            'overall': score_labels.get(int(round(self.overall_score)), '未知')
+        }
+    
+    def to_dict(self, include_details=False):
+        data = {
+            'id': self.id,
+            'tenant_id': self.tenant_id,
+            'landlord_id': self.landlord_id,
+            'contract_id': self.contract_id,
+            'property_id': self.property_id,
+            'payment_score': self.payment_score,
+            'cleanliness_score': self.cleanliness_score,
+            'communication_score': self.communication_score,
+            'overall_score': round(self.overall_score, 1),
+            'comment': self.comment,
+            'is_anonymous': self.is_anonymous,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+        
+        if include_details:
+            data['score_descriptions'] = self.get_score_description()
+            if self.property:
+                data['property_title'] = self.property.title
+        
+        return data
+
+class TenantCredit(db.Model):
+    __tablename__ = 'tenant_credits'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    tenant_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, unique=True)
+    
+    total_reviews = db.Column(db.Integer, nullable=False, default=0)
+    average_score = db.Column(db.Float, nullable=False, default=5.0)
+    
+    on_time_payment_count = db.Column(db.Integer, nullable=False, default=0)
+    late_payment_count = db.Column(db.Integer, nullable=False, default=0)
+    
+    total_contracts = db.Column(db.Integer, nullable=False, default=0)
+    completed_contracts = db.Column(db.Integer, nullable=False, default=0)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    tenant = db.relationship('User', backref='credit_profile', uselist=False)
+    
+    def add_review(self, review: TenantReview):
+        self.total_reviews += 1
+        
+        if self.total_reviews == 1:
+            self.average_score = review.overall_score
+        else:
+            total_score = self.average_score * (self.total_reviews - 1)
+            self.average_score = (total_score + review.overall_score) / self.total_reviews
+    
+    def record_payment(self, is_on_time: bool):
+        if is_on_time:
+            self.on_time_payment_count += 1
+        else:
+            self.late_payment_count += 1
+    
+    def get_credit_level(self):
+        if self.average_score >= 4.5:
+            return 'excellent'
+        elif self.average_score >= 3.5:
+            return 'good'
+        elif self.average_score >= 2.5:
+            return 'fair'
+        else:
+            return 'poor'
+    
+    def get_credit_description(self):
+        levels = {
+            'excellent': '信用优秀',
+            'good': '信用良好',
+            'fair': '信用一般',
+            'poor': '信用较差'
+        }
+        return levels.get(self.get_credit_level(), '信用一般')
+    
+    def get_payment_rate(self):
+        total = self.on_time_payment_count + self.late_payment_count
+        if total == 0:
+            return 100.0
+        return round((self.on_time_payment_count / total) * 100, 1)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'tenant_id': self.tenant_id,
+            'total_reviews': self.total_reviews,
+            'average_score': round(self.average_score, 1),
+            'credit_level': self.get_credit_level(),
+            'credit_description': self.get_credit_description(),
+            'on_time_payment_count': self.on_time_payment_count,
+            'late_payment_count': self.late_payment_count,
+            'on_time_payment_rate': self.get_payment_rate(),
+            'total_contracts': self.total_contracts,
+            'completed_contracts': self.completed_contracts,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }

@@ -309,3 +309,100 @@ class NotificationService:
     @staticmethod
     def get_unread_count(user_id):
         return Notification.query.filter_by(user_id=user_id, is_read=False).count()
+    
+    @staticmethod
+    def notify_contract_expiry(contract, days_before):
+        landlord_title = f"合同即将到期提醒（{days_before}天后）"
+        landlord_content = f"您的租房合同即将到期。\n" \
+                          f"合同编号：{contract.contract_number}\n" \
+                          f"房源：{contract.property.title if contract.property else '未知'}\n" \
+                          f"租客：{contract.tenant.real_name if contract.tenant else '未知'}\n" \
+                          f"到期日期：{contract.end_date.strftime('%Y-%m-%d')}\n" \
+                          f"请及时与租客确认是否续租或办理退租手续。"
+        
+        NotificationService.create_notification(
+            user_id=contract.landlord_id,
+            notification_type=NotificationType.CONTRACT_EXPIRY_REMINDER,
+            title=landlord_title,
+            content=landlord_content,
+            related_id=contract.id,
+            related_type='contract'
+        )
+        
+        tenant_title = f"合同即将到期提醒（{days_before}天后）"
+        tenant_content = f"您的租房合同即将到期。\n" \
+                        f"合同编号：{contract.contract_number}\n" \
+                        f"房源：{contract.property.title if contract.property else '未知'}\n" \
+                        f"房东：{contract.property.owner.real_name if contract.property and contract.property.owner else '未知'}\n" \
+                        f"到期日期：{contract.end_date.strftime('%Y-%m-%d')}\n" \
+                        f"请及时与房东确认是否续租或办理退租手续。"
+        
+        NotificationService.create_notification(
+            user_id=contract.tenant_id,
+            notification_type=NotificationType.CONTRACT_EXPIRY_REMINDER,
+            title=tenant_title,
+            content=tenant_content,
+            related_id=contract.id,
+            related_type='contract'
+        )
+    
+    @staticmethod
+    def notify_landlord_verification_approved(verification):
+        landlord = verification.landlord
+        if not landlord:
+            return
+        
+        title = "房东实名认证已通过"
+        content = f"恭喜您！您的房东实名认证已通过审核。\n" \
+                  f"现在您可以发布房源了。\n" \
+                  f"审核时间：{verification.reviewed_at.strftime('%Y-%m-%d %H:%M') if verification.reviewed_at else '未知'}"
+        
+        NotificationService.create_notification(
+            user_id=landlord.id,
+            notification_type=NotificationType.LANDLORD_VERIFICATION_APPROVED,
+            title=title,
+            content=content,
+            related_id=verification.id,
+            related_type='landlord_verification'
+        )
+    
+    @staticmethod
+    def notify_landlord_verification_rejected(verification):
+        landlord = verification.landlord
+        if not landlord:
+            return
+        
+        title = "房东实名认证未通过"
+        content = f"很抱歉，您的房东实名认证未通过审核。\n" \
+                  f"拒绝原因：{verification.review_notes or '请重新提交更清晰的证明材料'}\n" \
+                  f"审核时间：{verification.reviewed_at.strftime('%Y-%m-%d %H:%M') if verification.reviewed_at else '未知'}"
+        
+        NotificationService.create_notification(
+            user_id=landlord.id,
+            notification_type=NotificationType.LANDLORD_VERIFICATION_REJECTED,
+            title=title,
+            content=content,
+            related_id=verification.id,
+            related_type='landlord_verification'
+        )
+    
+    @staticmethod
+    def notify_new_review_received(review):
+        tenant = review.tenant
+        if not tenant:
+            return
+        
+        title = "收到新的租客评价"
+        content = f"您收到了房东的评价。\n" \
+                  f"房源：{review.property.title if review.property else '未知'}\n" \
+                  f"综合评分：{review.overall_score}分\n" \
+                  f"评价内容：{review.comment or '无'}"
+        
+        NotificationService.create_notification(
+            user_id=tenant.id,
+            notification_type=NotificationType.NEW_REVIEW_RECEIVED,
+            title=title,
+            content=content,
+            related_id=review.id,
+            related_type='tenant_review'
+        )

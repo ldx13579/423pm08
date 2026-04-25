@@ -49,6 +49,18 @@ def create_app(config_name='default'):
     from app.routes.payment import payment as payment_blueprint
     app.register_blueprint(payment_blueprint, url_prefix='/payment')
     
+    from app.routes.landlord_verification import landlord_verification as landlord_verification_blueprint
+    app.register_blueprint(landlord_verification_blueprint, url_prefix='/landlord-verification')
+    
+    from app.routes.comparison import comparison as comparison_blueprint
+    app.register_blueprint(comparison_blueprint, url_prefix='/comparison')
+    
+    from app.routes.tenant_review import tenant_review as tenant_review_blueprint
+    app.register_blueprint(tenant_review_blueprint, url_prefix='/tenant-review')
+    
+    from app.routes.contract_reminder import contract_reminder as contract_reminder_blueprint
+    app.register_blueprint(contract_reminder_blueprint, url_prefix='/contract-reminder')
+    
     from app.api.v1 import api as api_blueprint
     app.register_blueprint(api_blueprint, url_prefix='/api/v1')
     

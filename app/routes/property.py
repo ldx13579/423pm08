@@ -110,6 +110,8 @@ def get_property(property_id):
 @property.route('/create', methods=['POST'])
 @jwt_required()
 def create_property():
+    from app.utils.landlord_verification import LandlordVerificationService
+    
     user_id = get_jwt_identity()
     user = User.query.get(user_id)
     
@@ -118,6 +120,14 @@ def create_property():
             'status': 'error',
             'message': '只有房东可以发布房源'
         }), 403
+    
+    if user.is_landlord() and not user.is_admin():
+        if not LandlordVerificationService.is_landlord_verified(user_id):
+            return jsonify({
+                'status': 'error',
+                'message': '您需要完成房东实名认证后才能发布房源。请先提交认证申请。',
+                'code': 'VERIFICATION_REQUIRED'
+            }), 403
     
     data = request.get_json()
     
