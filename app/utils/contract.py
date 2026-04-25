@@ -1,11 +1,71 @@
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 from app import db
-from app.models import Contract, RentalApplication, Property, ContractStatus
+from app.models import Contract, RentalApplication, Property, ContractStatus, Booking, BookingStatus, ApplicationStatus
 from app.utils.notification import NotificationService
 from app.utils.payment import PaymentService
 
 class ContractService:
+    
+    @staticmethod
+    def _validate_contract_eligibility(contract: Contract):
+        if contract.property:
+            if contract.property.owner_id != contract.landlord_id:
+                raise ValueError(f"合同中的房源不属于签约房东。房源归属: {contract.property.owner_id}, 签约房东: {contract.landlord_id}")
+        else:
+            property_obj = Property.query.get(contract.property_id)
+            if property_obj and property_obj.owner_id != contract.landlord_id:
+                raise ValueError(f"合同中的房源不属于签约房东。房源归属: {property_obj.owner_id}, 签约房东: {contract.landlord_id}")
+        
+        ContractService._validate_tenant_has_booking_or_application(
+            tenant_id=contract.tenant_id,
+            property_id=contract.property_id,
+            application_id=contract.application_id
+        )
+    
+    @staticmethod
+    def _validate_tenant_has_booking_or_application(tenant_id, property_id, application_id=None):
+        has_valid_application = False
+        if application_id:
+            application = RentalApplication.query.filter_by(
+                id=application_id,
+                tenant_id=tenant_id,
+                property_id=property_id
+            ).first()
+            if application:
+                has_valid_application = True
+        
+        if not has_valid_application:
+            application = RentalApplication.query.filter_by(
+                tenant_id=tenant_id,
+                property_id=property_id
+            ).filter(
+                RentalApplication.status.in_([
+                    ApplicationStatus.APPROVED,
+                    ApplicationStatus.PENDING
+                ])
+            ).first()
+            if application:
+                has_valid_application = True
+        
+        has_valid_booking = Booking.query.filter_by(
+            tenant_id=tenant_id,
+            property_id=property_id
+        ).filter(
+            Booking.status.in_([
+                BookingStatus.PENDING,
+                BookingStatus.CONFIRMED,
+                BookingStatus.COMPLETED
+            ])
+        ).first() is not None
+        
+        if not has_valid_application and not has_valid_booking:
+            raise ValueError(
+                f"租客(ID: {tenant_id}) 没有该房源(ID: {property_id}) 的有效预约或租房申请记录。"
+                f"签约前必须先预约看房或提交租房申请。"
+            )
+        
+        return True
     
     @staticmethod
     def create_contract_from_application(application: RentalApplication):
@@ -167,6 +227,9 @@ class ContractService:
         
         if contract.status.value == 'terminated' or contract.status.value == 'expired':
             raise ValueError("合同已终止或过期")
+        
+        if user_id == contract.landlord_id:
+            ContractService._validate_contract_eligibility(contract)
         
         if user_id == contract.tenant_id:
             if contract.tenant_signed:

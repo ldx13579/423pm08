@@ -93,7 +93,7 @@ class User(db.Model, UserMixin):
     status = db.Column(db.Enum(UserStatus), nullable=False, default=UserStatus.ACTIVE)
     
     real_name = db.Column(db.String(50), nullable=True)
-    id_number = db.Column(db.String(50), unique=True, nullable=True)
+    id_number = db.Column(db.String(50), nullable=True)
     id_verification_status = db.Column(db.Enum(VerificationStatus), default=VerificationStatus.PENDING)
     id_verification_date = db.Column(db.DateTime, nullable=True)
     
@@ -1079,4 +1079,249 @@ class TenantCredit(db.Model):
             'total_contracts': self.total_contracts,
             'completed_contracts': self.completed_contracts,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+
+class IDCardAssociationStatus(enum.Enum):
+    ACTIVE = 'active'
+    INACTIVE = 'inactive'
+
+
+class IDCardAssociation(db.Model):
+    __tablename__ = 'id_card_associations'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    
+    id_number = db.Column(db.String(50), nullable=False, index=True)
+    
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    
+    real_name = db.Column(db.String(50), nullable=True)
+    
+    is_primary = db.Column(db.Boolean, default=False)
+    
+    status = db.Column(db.Enum(IDCardAssociationStatus), default=IDCardAssociationStatus.ACTIVE)
+    
+    verification_source = db.Column(db.String(50), nullable=True)
+    verification_date = db.Column(db.DateTime, nullable=True)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    user = db.relationship('User', backref='id_card_associations', foreign_keys=[user_id])
+    
+    __table_args__ = (
+        db.UniqueConstraint('id_number', 'user_id', name='uq_id_number_user'),
+    )
+    
+    @staticmethod
+    def link_id_card_to_user(id_number, user_id, real_name=None, is_primary=False, verification_source=None):
+        existing = IDCardAssociation.query.filter_by(
+            id_number=id_number,
+            user_id=user_id
+        ).first()
+        
+        if existing:
+            if existing.status != IDCardAssociationStatus.ACTIVE:
+                existing.status = IDCardAssociationStatus.ACTIVE
+                existing.updated_at = datetime.utcnow()
+            if is_primary and not existing.is_primary:
+                IDCardAssociation.query.filter_by(
+                    user_id=user_id
+                ).update({'is_primary': False})
+                existing.is_primary = True
+            if real_name:
+                existing.real_name = real_name
+            db.session.commit()
+            return existing
+        
+        if is_primary:
+            IDCardAssociation.query.filter_by(
+                user_id=user_id
+            ).update({'is_primary': False})
+        
+        association = IDCardAssociation(
+            id_number=id_number,
+            user_id=user_id,
+            real_name=real_name,
+            is_primary=is_primary,
+            status=IDCardAssociationStatus.ACTIVE,
+            verification_source=verification_source,
+            verification_date=datetime.utcnow()
+        )
+        db.session.add(association)
+        db.session.commit()
+        
+        return association
+    
+    @staticmethod
+    def get_users_by_id_number(id_number):
+        associations = IDCardAssociation.query.filter_by(
+            id_number=id_number,
+            status=IDCardAssociationStatus.ACTIVE
+        ).all()
+        return [assoc.user for assoc in associations]
+    
+    @staticmethod
+    def get_associations_by_id_number(id_number):
+        return IDCardAssociation.query.filter_by(
+            id_number=id_number,
+            status=IDCardAssociationStatus.ACTIVE
+        ).all()
+    
+    @staticmethod
+    def get_primary_association(user_id):
+        return IDCardAssociation.query.filter_by(
+            user_id=user_id,
+            is_primary=True,
+            status=IDCardAssociationStatus.ACTIVE
+        ).first()
+    
+    @staticmethod
+    def get_all_associations(user_id):
+        return IDCardAssociation.query.filter_by(
+            user_id=user_id,
+            status=IDCardAssociationStatus.ACTIVE
+        ).order_by(
+            IDCardAssociation.is_primary.desc(),
+            IDCardAssociation.created_at.asc()
+        ).all()
+    
+    def deactivate(self):
+        self.status = IDCardAssociationStatus.INACTIVE
+        self.updated_at = datetime.utcnow()
+        db.session.commit()
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'id_number': self.id_number,
+            'user_id': self.user_id,
+            'real_name': self.real_name,
+            'is_primary': self.is_primary,
+            'status': self.status.value,
+            'verification_source': self.verification_source,
+            'verification_date': self.verification_date.isoformat() if self.verification_date else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+
+
+class AsyncTaskStatus(enum.Enum):
+    PENDING = 'pending'
+    RUNNING = 'running'
+    SUCCESS = 'success'
+    FAILED = 'failed'
+    RETRYING = 'retrying'
+
+
+class AsyncTaskType(enum.Enum):
+    EMAIL = 'email'
+    SMS = 'sms'
+    NOTIFICATION = 'notification'
+    CONTRACT_REMINDER = 'contract_reminder'
+    DATA_SYNC = 'data_sync'
+
+
+class AsyncTask(db.Model):
+    __tablename__ = 'async_tasks'
+    
+    id = db.Column(db.String(64), primary_key=True)
+    
+    task_type = db.Column(db.Enum(AsyncTaskType), nullable=False, index=True)
+    
+    status = db.Column(db.Enum(AsyncTaskStatus), default=AsyncTaskStatus.PENDING, index=True)
+    
+    payload = db.Column(db.Text, nullable=False)
+    
+    result = db.Column(db.Text, nullable=True)
+    error_message = db.Column(db.Text, nullable=True)
+    
+    retry_count = db.Column(db.Integer, default=0)
+    max_retries = db.Column(db.Integer, default=3)
+    
+    scheduled_at = db.Column(db.DateTime, nullable=True, index=True)
+    started_at = db.Column(db.DateTime, nullable=True)
+    completed_at = db.Column(db.DateTime, nullable=True)
+    
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    
+    @staticmethod
+    def create_task(task_type, payload, scheduled_at=None, user_id=None, max_retries=3):
+        import uuid
+        task_id = str(uuid.uuid4())
+        
+        task = AsyncTask(
+            id=task_id,
+            task_type=task_type,
+            status=AsyncTaskStatus.PENDING,
+            payload=payload,
+            retry_count=0,
+            max_retries=max_retries,
+            scheduled_at=scheduled_at,
+            user_id=user_id
+        )
+        db.session.add(task)
+        db.session.commit()
+        
+        return task
+    
+    @staticmethod
+    def get_pending_tasks(limit=100):
+        now = datetime.utcnow()
+        return AsyncTask.query.filter(
+            AsyncTask.status == AsyncTaskStatus.PENDING,
+            db.or_(
+                AsyncTask.scheduled_at == None,
+                AsyncTask.scheduled_at <= now
+            )
+        ).order_by(
+            AsyncTask.created_at.asc()
+        ).limit(limit).all()
+    
+    def start(self):
+        self.status = AsyncTaskStatus.RUNNING
+        self.started_at = datetime.utcnow()
+        self.updated_at = datetime.utcnow()
+        db.session.commit()
+    
+    def complete(self, result=None):
+        self.status = AsyncTaskStatus.SUCCESS
+        self.completed_at = datetime.utcnow()
+        self.result = result
+        self.updated_at = datetime.utcnow()
+        db.session.commit()
+    
+    def fail(self, error_message, can_retry=True):
+        self.retry_count += 1
+        self.error_message = error_message
+        
+        if can_retry and self.retry_count < self.max_retries:
+            self.status = AsyncTaskStatus.RETRYING
+            from datetime import timedelta
+            self.scheduled_at = datetime.utcnow() + timedelta(minutes=self.retry_count * 5)
+        else:
+            self.status = AsyncTaskStatus.FAILED
+            self.completed_at = datetime.utcnow()
+        
+        self.updated_at = datetime.utcnow()
+        db.session.commit()
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'task_type': self.task_type.value,
+            'status': self.status.value,
+            'payload': self.payload,
+            'result': self.result,
+            'error_message': self.error_message,
+            'retry_count': self.retry_count,
+            'max_retries': self.max_retries,
+            'scheduled_at': self.scheduled_at.isoformat() if self.scheduled_at else None,
+            'started_at': self.started_at.isoformat() if self.started_at else None,
+            'completed_at': self.completed_at.isoformat() if self.completed_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'user_id': self.user_id
         }

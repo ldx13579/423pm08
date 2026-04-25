@@ -33,11 +33,29 @@ class Config:
     MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD') or ''
     MAIL_DEFAULT_SENDER = os.environ.get('MAIL_DEFAULT_SENDER') or 'noreply@rental.com'
     
+    SMS_PROVIDER = os.environ.get('SMS_PROVIDER') or 'mock'
+    
+    ALIYUN_ACCESS_KEY = os.environ.get('ALIYUN_ACCESS_KEY') or ''
+    ALIYUN_ACCESS_SECRET = os.environ.get('ALIYUN_ACCESS_SECRET') or ''
+    ALIYUN_SMS_SIGN_NAME = os.environ.get('ALIYUN_SMS_SIGN_NAME') or ''
+    
+    TENCENT_SECRET_ID = os.environ.get('TENCENT_SECRET_ID') or ''
+    TENCENT_SECRET_KEY = os.environ.get('TENCENT_SECRET_KEY') or ''
+    TENCENT_SMS_APP_ID = os.environ.get('TENCENT_SMS_APP_ID') or ''
+    TENCENT_SMS_SIGN_NAME = os.environ.get('TENCENT_SMS_SIGN_NAME') or ''
+    
     SMS_API_KEY = os.environ.get('SMS_API_KEY') or ''
     SMS_API_SECRET = os.environ.get('SMS_API_SECRET') or ''
     
     ID_VERIFICATION_API_KEY = os.environ.get('ID_VERIFICATION_API_KEY') or ''
     ESIGN_API_KEY = os.environ.get('ESIGN_API_KEY') or ''
+    
+    ASYNC_TASK_ENABLED = True
+    ASYNC_TASK_AUTO_START_WORKER = True
+    ASYNC_TASK_POLL_INTERVAL = int(os.environ.get('ASYNC_TASK_POLL_INTERVAL', 5))
+    
+    CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL') or 'redis://localhost:6379/0'
+    CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND') or 'redis://localhost:6379/0'
 
 class DevelopmentConfig(Config):
     DEBUG = True

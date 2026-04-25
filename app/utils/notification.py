@@ -1,6 +1,8 @@
 from datetime import datetime
 from app import db
 from app.models import Notification, NotificationType, User, Booking, RentalApplication, Contract, Payment
+from app.utils.async_task import AsyncTaskService
+
 
 class NotificationService:
     
@@ -17,9 +19,30 @@ class NotificationService:
         db.session.add(notification)
         db.session.commit()
         
-        NotificationService._send_external_notification(user_id, notification_type, title, content)
+        NotificationService._send_external_notification_async(user_id, notification_type, title, content)
         
         return notification
+    
+    @staticmethod
+    def _send_external_notification_async(user_id, notification_type, title, content):
+        user = User.query.get(user_id)
+        if not user:
+            return
+        
+        if user.email:
+            AsyncTaskService.submit_email(
+                recipient=user.email,
+                subject=f"【租房平台】{title}",
+                body=content,
+                user_id=user_id
+            )
+        
+        if user.phone:
+            AsyncTaskService.submit_sms(
+                phone_number=user.phone,
+                message=content[:200] if len(content) > 200 else content,
+                user_id=user_id
+            )
     
     @staticmethod
     def _send_external_notification(user_id, notification_type, title, content):
